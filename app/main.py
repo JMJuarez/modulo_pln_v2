@@ -1,9 +1,11 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware # 1. Importar el middleware
 from pydantic import BaseModel
 from typing import Dict, List
 import logging
 import uvicorn
 
+# Asumo que estos módulos son internos de tu proyecto
 from .matcher_improved import ImprovedPhraseMatcher as PhraseMatcher
 from .groups import get_all_phrases
 from .preprocess import spell_out_text
@@ -17,6 +19,56 @@ app = FastAPI(
     title="Buscador de Frase Similar",
     description="API para encontrar frases similares usando embeddings y similitud coseno",
     version="1.0.0"
+)
+
+
+URLS_VIDEOS: Dict[str, str] = {
+    "Ayuda, por favor": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Ayuda_por_favor.mp4",
+    "Llama a la policía": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Llama_policia.mp4",
+    "Necesito un médico": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Necesito_un_medico.mp4",
+    "Estoy herido": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Estoy_herido.mp4",
+    "¿Dónde está el hospital?": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Dondeestaelhospital.mp4",
+    "Es una emergencia": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Es_una_emergencia.mp4",
+    "¿Necesitas ayuda?": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/necesitasayuda.mp4",
+    "¿Dónde está la salida": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Donde_esta_la_salida.mp4",
+    "¡Fuego! ¡Fuego!": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Incendio.mp4",
+    "Estoy sangrando": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Estoy_sangrando.mp4",
+    "Alto": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_emergencias/Alto.mp4",
+    
+    "Hola, ¿cómo estás?": "",
+    "Buenos días": "",
+    "Buenas tardes": "",
+    "Buenas noches": "",
+    "¿Cómo estas?": "",
+    "Encantado de conocerte": "",
+    "¿Cómo te llamas?": "",
+    "Me llamo": "",
+    "Hasta luego.": "",
+    
+    "Gracias": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Gracias.mp4",
+    "Soy sordo": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Soy+sordo.mp4",
+    "Sí": " https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/sI.mp4",
+    "No": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/No.mp4",
+    "Bien": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Bien.mp4",
+    "No lo sé": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Nolose.mp4",
+    "Perdón": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Perdon.mp4",
+    "Entiendo": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Entiendo.mp4",
+    "Mal": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/Mal.mp4",
+    "No entiendo": "https://singai-bucket-videos.s3.us-east-2.amazonaws.com/videos_agradecimientos/No+entiendo.mp4",
+}
+
+# 2. CONFIGURACIÓN DEL MIDDLEWARE CORS (SOLUCIÓN AL ERROR)
+# Esto permite que tu app de React Native/Expo acceda a tu API
+# a pesar de estar en diferentes orígenes (localhost:8081 -> 192.168.0.96:8000).
+app.add_middleware(
+    CORSMiddleware,
+    # Permite todos los orígenes para facilitar el desarrollo con Expo Go
+    # Es crucial para que el navegador/cliente móvil acepte la conexión
+    allow_origins=["*"], 
+    allow_credentials=True,
+    # Permite todos los métodos, incluyendo POST y el necesario OPTIONS (preflight)
+    allow_methods=["*"], 
+    allow_headers=["*"], # Permite todos los encabezados
 )
 
 # Instancia global del matcher
@@ -37,6 +89,7 @@ class QueryResponse(BaseModel):
     deletreo_activado: bool
     deletreo: List[str] | None = None
     total_caracteres: int | None = None
+    url_video: str
 
 
 class StatusResponse(BaseModel):
@@ -117,7 +170,18 @@ async def buscar_frase_similar(request: QueryRequest):
     try:
         logger.info(f"Buscando similitud para: {request.texto}")
         resultado = matcher.search_similar_phrase(request.texto)
+        
+        frase_similar_key = resultado["frase_similar"]
+        url_del_video = ""
 
+        if not resultado["deletreo_activado"]:
+            # Solo buscamos la URL si no activamos el modo deletreo
+            url_del_video = URLS_VIDEOS.get(frase_similar_key, "")
+            
+            if not url_del_video:
+                 # Manejo si la frase similar está en el PLN pero NO en el mapeo de videos
+                logger.warning(f"URL de video NO encontrada para la frase: {frase_similar_key}")
+        
         response = QueryResponse(
             query=resultado["query"],
             grupo=resultado["grupo"],
@@ -125,13 +189,14 @@ async def buscar_frase_similar(request: QueryRequest):
             similitud=resultado["similitud"],
             deletreo_activado=resultado["deletreo_activado"],
             deletreo=resultado.get("deletreo"),
-            total_caracteres=resultado.get("total_caracteres")
+            total_caracteres=resultado.get("total_caracteres"),
+            url_video=url_del_video
         )
 
         if resultado["deletreo_activado"]:
             logger.info(f"Resultado: {response.grupo} - {response.similitud} (DELETREO ACTIVADO)")
         else:
-            logger.info(f"Resultado: {response.grupo} - {response.similitud}")
+            logger.info(f"Resultado: {response.grupo} - {response.similitud} - URL: {url_del_video[:40]}...")
 
         return response
 
